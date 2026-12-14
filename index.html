@@ -27,6 +27,7 @@ dialog input{width:100%;margin-bottom:8px}
 </style></head><body>
 <div id="map"></div>
 <div class="bar"><button id="area">Draw beat area</button><button id="undo" hidden>Undo point</button></div>
+<div class="bar"><button id="pbtn">Load my beat map picture</button><button id="swap" hidden></button><input id="pfile" type="file" accept="image/*" hidden></div>
 <input id="q" type="search" placeholder="Search house, member or number">
 <div class="bar"><button id="new" class="main">Add house</button><button id="po">Set post office here</button></div>
 <div class="bar"><span id="info"></span><button id="clear">Clear today</button></div>
@@ -42,15 +43,28 @@ dialog input{width:100%;margin-bottom:8px}
 <script>
 const $=id=>document.getElementById(id);
 const today=new Date().toDateString();
-let area=[],draft=null,houses=[],po=null,marked={},done={},me=null,editing=null,placing=null;
-try{const s=JSON.parse(localStorage.getItem('beat')||'{}');houses=s.houses||[];area=s.area||[];po=s.po||null;if(s.day===today){marked=s.marked||{};done=s.done||{}}}catch(e){}
-function save(){try{localStorage.setItem('beat',JSON.stringify({houses,area,po,marked,done,day:today}))}catch(e){alert('Could not save on this phone. Use Save backup.')}}
-const map=L.map('map').setView(po||[10.5,76.3],po?16:8);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+let img=null,pic=false,ppo=null,area=[],draft=null,houses=[],po=null,marked={},done={},me=null,editing=null,placing=null;
+try{const s=JSON.parse(localStorage.getItem('beat')||'{}');houses=s.houses||[];area=s.area||[];img=s.img||null;ppo=s.ppo||null;pic=!!(s.pic&&img);po=s.po||null;if(s.day===today){marked=s.marked||{};done=s.done||{}}}catch(e){}
+function save(){try{localStorage.setItem('beat',JSON.stringify({houses,img,pic,ppo,area,po,marked,done,day:today}))}catch(e){alert('Could not save on this phone. Use Save backup.')}}
+const map=L.map('map',{maxZoom:19}).setView(po||[10.5,76.3],po?16:8);
+const tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'});
 const layer=L.layerGroup().addTo(map);
-let dot;
+let dot,over;
+const K=()=>pic?'pl':'ll';
+const office=()=>pic?ppo:po;
+function show(){
+  if(over){over.remove();over=null}
+  $('swap').hidden=!img;$('swap').textContent=pic?'Switch to street map':'Switch to my beat map';
+  $('area').hidden=pic;
+  if(!pic){tiles.addTo(map);map.setView(po||me||[10.5,76.3],po||me?16:8);return draw()}
+  tiles.remove();dot&&dot.remove();dot=null;
+  const i=new Image();
+  i.onload=()=>{const b=[[0,0],[.01*i.height/i.width,.01]];over=L.imageOverlay(img,b).addTo(map);map.invalidateSize();map.fitBounds(b);draw()};
+  i.src=img;
+}
 navigator.geolocation&&navigator.geolocation.watchPosition(p=>{
   const ll=[p.coords.latitude,p.coords.longitude];
+  if(pic){me=ll;return}
   if(!me)map.setView(ll,17);
   me=ll;
   dot?dot.setLatLng(ll):dot=L.circleMarker(ll,{radius:7,color:'#1565c0',fillOpacity:.9}).addTo(map);
@@ -66,10 +80,10 @@ function inside(p){
 }
 const outside=()=>alert('That spot is outside your beat area.');
 function setLoc(h){
-  if(me&&confirm('Use your current position for '+h.no+'. '+h.name+'?\nCancel = tap the spot on the map.')){if(!inside(me))return outside();h.ll=me;save();draw()}
+  if(!pic&&me&&confirm('Use your current position for '+h.no+'. '+h.name+'?\nCancel = tap the spot on the map.')){if(!inside(me))return outside();h.ll=me;save();draw()}
   else{placing=h;$('info').textContent='Tap the map for house '+h.no;scrollTo(0,0)}
 }
-map.on('click',e=>{const ll=[e.latlng.lat,e.latlng.lng];if(draft){draft.push(ll);draw();return}if(placing){if(placing!=='po'&&!inside(ll))return outside();if(placing==='po')po=ll;else placing.ll=ll;placing=null;save();draw()}});
+map.on('click',e=>{const ll=[e.latlng.lat,e.latlng.lng];if(draft){draft.push(ll);draw();return}if(placing){if(!pic&&placing!=='po'&&!inside(ll))return outside();if(placing==='po'){if(pic)ppo=ll;else po=ll}else placing[K()]=ll;placing=null;save();draw()}});
 function form(h){
   editing=h;
   $('fno').value=h?h.no:Math.max(0,...houses.map(x=>x.no))+1;
@@ -83,20 +97,21 @@ $('dlg').onclose=()=>{
   Object.assign(h,{no,name:$('fname').value.trim(),mem:$('fmem').value.trim(),tel:$('ftel').value.trim()});
   if(isNew)houses.push(h);
   save();draw();
-  if(!h.ll)setLoc(h);
+  if(!h[K()])setLoc(h);
 };
 function el(tag,text,parent,fn){const e=document.createElement(tag);e.textContent=text;if(fn)e.onclick=fn;parent.append(e);return e}
 function draw(){
   houses.sort((a,b)=>a.no-b.no);layer.clearLayers();$('list').textContent='';
-  const edge=draft||area;
+  const edge=pic?[]:draft||area;
+  const o=office(),k=K();
   if(edge.length)L.polygon(edge,{color:'#1565c0',weight:3,fillOpacity:.08,interactive:false}).addTo(layer);
   if(draft)draft.forEach(p=>L.circleMarker(p,{radius:5,color:'#1565c0',interactive:false}).addTo(layer));
   const picked=houses.filter(h=>marked[h.id]);
   const route=picked.length?picked:houses;
-  const pts=route.filter(h=>h.ll).map(h=>h.ll);
-  if(po){pts.unshift(po);pts.push(po);L.marker(po,{icon:L.divIcon({className:'',html:'<div class="pin">PO</div>',iconSize:[30,30]})}).addTo(layer)}
+  const pts=route.filter(h=>h[k]).map(h=>h[k]);
+  if(o){pts.unshift(o);pts.push(o);L.marker(o,{icon:L.divIcon({className:'',html:'<div class="pin">PO</div>',iconSize:[30,30]})}).addTo(layer)}
   if(pts.length>1)L.polyline(pts,{color:'#b3261e',weight:3,dashArray:'6 6'}).addTo(layer);
-  route.forEach(h=>{if(h.ll)L.marker(h.ll,{icon:L.divIcon({className:'',html:'<div class="pin'+(done[h.id]?' done':'')+'">'+Number(h.no)+'</div>',iconSize:[30,30]})}).addTo(layer)});
+  route.forEach(h=>{if(h[k])L.marker(h[k],{icon:L.divIcon({className:'',html:'<div class="pin'+(done[h.id]?' done':'')+'">'+Number(h.no)+'</div>',iconSize:[30,30]})}).addTo(layer)});
   $('info').textContent=picked.length?picked.length+' marked for today':houses.length+' houses';
   const q=$('q').value.trim().toLowerCase();
   const shown=q?houses.filter(h=>String(h.no)===q||(h.name+' '+(h.mem||'')).toLowerCase().includes(q)):route;
@@ -106,15 +121,30 @@ function draw(){
     const bar=el('div','',li);bar.className='bar';
     el('button',marked[h.id]?'Unmark':'Mark',bar,()=>{marked[h.id]?delete marked[h.id]:marked[h.id]=1;delete done[h.id];save();draw()}).className=marked[h.id]?'':'main';
     el('button',done[h.id]?'Undo':'Done',bar,()=>{done[h.id]?delete done[h.id]:done[h.id]=1;save();draw()});
-    el('button',h.ll?'Show':'Set location',bar,()=>{if(h.ll){map.setView(h.ll,18);scrollTo(0,0)}else setLoc(h)});
+    el('button',h[k]?'Show':'Set location',bar,()=>{if(h[k]){map.setView(h[k],pic?18:18);scrollTo(0,0)}else setLoc(h)});
     const more=el('div','',li);more.className='bar';
     if(h.tel){const a=el('a','Call',more);a.className='btn';a.href='tel:'+h.tel}
-    if(h.ll){el('button','Directions',more,()=>window.open('https://www.google.com/maps/dir/?api=1&destination='+h.ll.join(',')+'&travelmode=two-wheeler'));el('button','Move',more,()=>setLoc(h))}
+    if(h.ll){el('button','Directions',more,()=>window.open('https://www.google.com/maps/dir/?api=1&destination='+h.ll.join(',')+'&travelmode=two-wheeler'));}
+    if(h[k])el('button','Move',more,()=>setLoc(h));
+   
     el('button','Edit',more,()=>form(h));
     el('button','Delete',more,()=>{if(confirm('Delete '+h.name+'?')){houses=houses.filter(x=>x!==h);delete marked[h.id];save();draw()}});
   });
 }
 $('q').oninput=draw;
+$('pbtn').onclick=()=>$('pfile').click();
+$('swap').onclick=()=>{pic=!pic;placing=draft=null;$('area').textContent='Draw beat area';$('undo').hidden=true;save();show()};
+$('pfile').onchange=e=>{
+  const f=e.target.files[0];e.target.value='';
+  if(!f||(img&&!confirm('Replace the beat map picture? Pins may need moving.')))return;
+  const i=new Image();
+  i.onload=()=>{
+    const s=Math.min(1,2000/Math.max(i.width,i.height)),c=document.createElement('canvas');
+    c.width=i.width*s;c.height=i.height*s;c.getContext('2d').drawImage(i,0,0,c.width,c.height);
+    img=c.toDataURL('image/jpeg',.8);pic=true;placing=draft=null;$('undo').hidden=true;save();show();
+  };
+  i.src=URL.createObjectURL(f);
+};
 $('area').onclick=()=>{
   if(!draft){
     if(area.length&&!confirm('Draw the beat area again?'))return;
@@ -129,20 +159,20 @@ $('area').onclick=()=>{
 $('undo').onclick=()=>{draft.pop();draw()};
 $('new').onclick=()=>form(null);
 $('po').onclick=()=>{
-  if(po&&!confirm('Replace the saved post office location?'))return;
-  if(me&&confirm('Use your current position?\nCancel = tap the spot on the map.')){po=me;placing=null;save();draw()}
+  if(office()&&!confirm('Replace the saved post office location?'))return;
+  if(!pic&&me&&confirm('Use your current position?\nCancel = tap the spot on the map.')){po=me;placing=null;save();draw()}
   else{placing='po';$('info').textContent='Tap the map for the post office';scrollTo(0,0)}
 };
 $('clear').onclick=()=>{if(confirm('Clear all Mark and Done for today?')){marked={};done={};save();draw()}};
-$('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({houses,area,po})],{type:'application/json'}));a.download='beat-route.json';a.click()};
+$('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({houses,area,po,ppo,img})],{type:'application/json'}));a.download='beat-route.json';a.click()};
 $('imp').onclick=()=>$('file').click();
 $('file').onchange=async e=>{
   try{
     const d=JSON.parse(await e.target.files[0].text()),list=Array.isArray(d)?d:d.houses;
     if(!list.every(h=>h.no>0))throw 0;
-    if(!houses.length||confirm('Replace the houses on this phone?')){houses=list;po=d.po||po;area=d.area||area;marked={};done={};save();draw()}
+    if(!houses.length||confirm('Replace the houses on this phone?')){houses=list;po=d.po||po;area=d.area||area;ppo=d.ppo||ppo;img=d.img||img;pic=pic&&!!img;marked={};done={};save();show()}
   }catch(x){alert('That file is not a Beat Route backup.')}
   e.target.value='';
 };
-draw();
+show();
 </script></body></html>
