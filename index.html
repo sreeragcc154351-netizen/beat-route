@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Beat Route</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#fff;--ink:#1d1a17;--red:#b3261e;--line:#d8d2cc}
+@media(prefers-color-scheme:dark){:root{--bg:#1c1b1a;--ink:#f1ede8;--line:#45403b}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#map{height:45vh}
+.bar{display:flex;gap:6px;padding:6px 8px}
+button,.btn,input{font:inherit;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);box-sizing:border-box}
+.bar>*{flex:1;text-align:center;text-decoration:none}
+.main{background:var(--red);border-color:var(--red);color:#fff}
+#q{width:calc(100% - 16px);margin:6px 8px}
+#list{margin:0;padding:0;list-style:none}
+li{padding:8px 12px;border-top:1px solid var(--line)}
+li.done{opacity:.45}
+li .bar{padding:6px 0 0}
+dialog{width:88%;max-width:360px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:10px}
+dialog input{width:100%;margin-bottom:8px}
+.pin{background:var(--red);color:#fff;border:2px solid #fff;border-radius:50%;width:26px;height:26px;line-height:26px;text-align:center;font-weight:700;font-size:13px}
+.pin.done{background:#666}
+</style></head><body>
+<div id="map"></div>
+<input id="q" type="search" placeholder="Search house, member or number">
+<div class="bar"><button id="new" class="main">Add house</button><button id="po">Set post office here</button></div>
+<div class="bar"><span id="info"></span><button id="clear">Clear today</button></div>
+<ul id="list"></ul>
+<div class="bar"><button id="exp">Save backup</button><button id="imp">Load backup</button><input id="file" type="file" accept=".json,application/json" hidden></div>
+<dialog id="dlg"><form method="dialog">
+<input id="fno" type="number" min="1" required placeholder="Serial number">
+<input id="fname" required placeholder="House name">
+<input id="fmem" placeholder="Members (separate with commas)">
+<input id="ftel" type="tel" placeholder="Contact number">
+<div class="bar"><button class="main" value="ok">Save</button><button value="no" formnovalidate>Cancel</button></div>
+</form></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const today=new Date().toDateString();
+let houses=[],po=null,marked={},done={},me=null,editing=null,placing=null;
+try{const s=JSON.parse(localStorage.getItem('beat')||'{}');houses=s.houses||[];po=s.po||null;if(s.day===today){marked=s.marked||{};done=s.done||{}}}catch(e){}
+function save(){try{localStorage.setItem('beat',JSON.stringify({houses,po,marked,done,day:today}))}catch(e){alert('Could not save on this phone. Use Save backup.')}}
+const map=L.map('map').setView(po||[10.5,76.3],po?16:8);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const layer=L.layerGroup().addTo(map);
+let dot;
+navigator.geolocation&&navigator.geolocation.watchPosition(p=>{
+  const ll=[p.coords.latitude,p.coords.longitude];
+  if(!me)map.setView(ll,17);
+  me=ll;
+  dot?dot.setLatLng(ll):dot=L.circleMarker(ll,{radius:7,color:'#1565c0',fillOpacity:.9}).addTo(map);
+},()=>{},{enableHighAccuracy:true});
+function setLoc(h){
+  if(me&&confirm('Use your current position for '+h.no+'. '+h.name+'?\nCancel = tap the spot on the map.')){h.ll=me;save();draw()}
+  else{placing=h;$('info').textContent='Tap the map for house '+h.no;scrollTo(0,0)}
+}
+map.on('click',e=>{if(placing){const ll=[e.latlng.lat,e.latlng.lng];if(placing==='po')po=ll;else placing.ll=ll;placing=null;save();draw()}});
+function form(h){
+  editing=h;
+  $('fno').value=h?h.no:Math.max(0,...houses.map(x=>x.no))+1;
+  $('fname').value=h?h.name:'';$('fmem').value=h&&h.mem||'';$('ftel').value=h&&h.tel||'';
+  $('dlg').returnValue='';$('dlg').showModal();
+}
+$('dlg').onclose=()=>{
+  if($('dlg').returnValue!=='ok')return;
+  const no=+$('fno').value,h=editing||{id:Date.now()},isNew=!editing;
+  if(houses.some(x=>x!==h&&x.no===no))houses.forEach(x=>{if(x!==h&&x.no>=no)x.no++});
+  Object.assign(h,{no,name:$('fname').value.trim(),mem:$('fmem').value.trim(),tel:$('ftel').value.trim()});
+  if(isNew)houses.push(h);
+  save();draw();
+  if(!h.ll)setLoc(h);
+};
+function el(tag,text,parent,fn){const e=document.createElement(tag);e.textContent=text;if(fn)e.onclick=fn;parent.append(e);return e}
+function draw(){
+  houses.sort((a,b)=>a.no-b.no);layer.clearLayers();$('list').textContent='';
+  const picked=houses.filter(h=>marked[h.id]);
+  const route=picked.length?picked:houses;
+  const pts=route.filter(h=>h.ll).map(h=>h.ll);
+  if(po){pts.unshift(po);pts.push(po);L.marker(po,{icon:L.divIcon({className:'',html:'<div class="pin">PO</div>',iconSize:[30,30]})}).addTo(layer)}
+  if(pts.length>1)L.polyline(pts,{color:'#b3261e',weight:3,dashArray:'6 6'}).addTo(layer);
+  route.forEach(h=>{if(h.ll)L.marker(h.ll,{icon:L.divIcon({className:'',html:'<div class="pin'+(done[h.id]?' done':'')+'">'+Number(h.no)+'</div>',iconSize:[30,30]})}).addTo(layer)});
+  $('info').textContent=picked.length?picked.length+' marked for today':houses.length+' houses';
+  const q=$('q').value.trim().toLowerCase();
+  const shown=q?houses.filter(h=>String(h.no)===q||(h.name+' '+(h.mem||'')).toLowerCase().includes(q)):route;
+  shown.forEach(h=>{
+    const li=el('li','',$('list'));li.className=done[h.id]?'done':'';
+    el('b',h.no+'. '+h.name,li);el('div',[h.mem,h.tel].filter(Boolean).join(' | '),li);
+    const bar=el('div','',li);bar.className='bar';
+    el('button',marked[h.id]?'Unmark':'Mark',bar,()=>{marked[h.id]?delete marked[h.id]:marked[h.id]=1;delete done[h.id];save();draw()}).className=marked[h.id]?'':'main';
+    el('button',done[h.id]?'Undo':'Done',bar,()=>{done[h.id]?delete done[h.id]:done[h.id]=1;save();draw()});
+    el('button',h.ll?'Show':'Set location',bar,()=>{if(h.ll){map.setView(h.ll,18);scrollTo(0,0)}else setLoc(h)});
+    const more=el('div','',li);more.className='bar';
+    if(h.tel){const a=el('a','Call',more);a.className='btn';a.href='tel:'+h.tel}
+    if(h.ll){el('button','Directions',more,()=>window.open('https://www.google.com/maps/dir/?api=1&destination='+h.ll.join(',')+'&travelmode=two-wheeler'));el('button','Move',more,()=>setLoc(h))}
+    el('button','Edit',more,()=>form(h));
+    el('button','Delete',more,()=>{if(confirm('Delete '+h.name+'?')){houses=houses.filter(x=>x!==h);delete marked[h.id];save();draw()}});
+  });
+}
+$('q').oninput=draw;
+$('new').onclick=()=>form(null);
+$('po').onclick=()=>{
+  if(po&&!confirm('Replace the saved post office location?'))return;
+  if(me&&confirm('Use your current position?\nCancel = tap the spot on the map.')){po=me;placing=null;save();draw()}
+  else{placing='po';$('info').textContent='Tap the map for the post office';scrollTo(0,0)}
+};
+$('clear').onclick=()=>{if(confirm('Clear all Mark and Done for today?')){marked={};done={};save();draw()}};
+$('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({houses,po})],{type:'application/json'}));a.download='beat-route.json';a.click()};
+$('imp').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  try{
+    const d=JSON.parse(await e.target.files[0].text()),list=Array.isArray(d)?d:d.houses;
+    if(!list.every(h=>h.no>0))throw 0;
+    if(!houses.length||confirm('Replace the houses on this phone?')){houses=list;po=d.po||po;marked={};done={};save();draw()}
+  }catch(x){alert('That file is not a Beat Route backup.')}
+  e.target.value='';
+};
+draw();
+</script></body></html>
