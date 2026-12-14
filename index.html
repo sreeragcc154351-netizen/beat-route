@@ -26,6 +26,7 @@ dialog input{width:100%;margin-bottom:8px}
 .pin.done{background:#666}
 </style></head><body>
 <div id="map"></div>
+<div class="bar"><button id="area">Draw beat area</button><button id="undo" hidden>Undo point</button></div>
 <input id="q" type="search" placeholder="Search house, member or number">
 <div class="bar"><button id="new" class="main">Add house</button><button id="po">Set post office here</button></div>
 <div class="bar"><span id="info"></span><button id="clear">Clear today</button></div>
@@ -41,9 +42,9 @@ dialog input{width:100%;margin-bottom:8px}
 <script>
 const $=id=>document.getElementById(id);
 const today=new Date().toDateString();
-let houses=[],po=null,marked={},done={},me=null,editing=null,placing=null;
-try{const s=JSON.parse(localStorage.getItem('beat')||'{}');houses=s.houses||[];po=s.po||null;if(s.day===today){marked=s.marked||{};done=s.done||{}}}catch(e){}
-function save(){try{localStorage.setItem('beat',JSON.stringify({houses,po,marked,done,day:today}))}catch(e){alert('Could not save on this phone. Use Save backup.')}}
+let area=[],draft=null,houses=[],po=null,marked={},done={},me=null,editing=null,placing=null;
+try{const s=JSON.parse(localStorage.getItem('beat')||'{}');houses=s.houses||[];area=s.area||[];po=s.po||null;if(s.day===today){marked=s.marked||{};done=s.done||{}}}catch(e){}
+function save(){try{localStorage.setItem('beat',JSON.stringify({houses,area,po,marked,done,day:today}))}catch(e){alert('Could not save on this phone. Use Save backup.')}}
 const map=L.map('map').setView(po||[10.5,76.3],po?16:8);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
 const layer=L.layerGroup().addTo(map);
@@ -54,11 +55,21 @@ navigator.geolocation&&navigator.geolocation.watchPosition(p=>{
   me=ll;
   dot?dot.setLatLng(ll):dot=L.circleMarker(ll,{radius:7,color:'#1565c0',fillOpacity:.9}).addTo(map);
 },()=>{},{enableHighAccuracy:true});
+function inside(p){
+  if(area.length<3)return true;
+  let r=false;
+  for(let i=0,j=area.length-1;i<area.length;j=i++){
+    const a=area[i],b=area[j];
+    if((a[0]>p[0])!==(b[0]>p[0])&&p[1]<(b[1]-a[1])*(p[0]-a[0])/(b[0]-a[0])+a[1])r=!r;
+  }
+  return r;
+}
+const outside=()=>alert('That spot is outside your beat area.');
 function setLoc(h){
-  if(me&&confirm('Use your current position for '+h.no+'. '+h.name+'?\nCancel = tap the spot on the map.')){h.ll=me;save();draw()}
+  if(me&&confirm('Use your current position for '+h.no+'. '+h.name+'?\nCancel = tap the spot on the map.')){if(!inside(me))return outside();h.ll=me;save();draw()}
   else{placing=h;$('info').textContent='Tap the map for house '+h.no;scrollTo(0,0)}
 }
-map.on('click',e=>{if(placing){const ll=[e.latlng.lat,e.latlng.lng];if(placing==='po')po=ll;else placing.ll=ll;placing=null;save();draw()}});
+map.on('click',e=>{const ll=[e.latlng.lat,e.latlng.lng];if(draft){draft.push(ll);draw();return}if(placing){if(placing!=='po'&&!inside(ll))return outside();if(placing==='po')po=ll;else placing.ll=ll;placing=null;save();draw()}});
 function form(h){
   editing=h;
   $('fno').value=h?h.no:Math.max(0,...houses.map(x=>x.no))+1;
@@ -77,6 +88,9 @@ $('dlg').onclose=()=>{
 function el(tag,text,parent,fn){const e=document.createElement(tag);e.textContent=text;if(fn)e.onclick=fn;parent.append(e);return e}
 function draw(){
   houses.sort((a,b)=>a.no-b.no);layer.clearLayers();$('list').textContent='';
+  const edge=draft||area;
+  if(edge.length)L.polygon(edge,{color:'#1565c0',weight:3,fillOpacity:.08,interactive:false}).addTo(layer);
+  if(draft)draft.forEach(p=>L.circleMarker(p,{radius:5,color:'#1565c0',interactive:false}).addTo(layer));
   const picked=houses.filter(h=>marked[h.id]);
   const route=picked.length?picked:houses;
   const pts=route.filter(h=>h.ll).map(h=>h.ll);
@@ -101,6 +115,18 @@ function draw(){
   });
 }
 $('q').oninput=draw;
+$('area').onclick=()=>{
+  if(!draft){
+    if(area.length&&!confirm('Draw the beat area again?'))return;
+    draft=[];placing=null;$('area').textContent='Finish area';$('undo').hidden=false;
+  }else{
+    if(draft.length>0&&draft.length<3)return alert('Tap at least 3 corners.');
+    if(draft.length)area=draft;
+    draft=null;$('area').textContent='Draw beat area';$('undo').hidden=true;save();
+  }
+  draw();
+};
+$('undo').onclick=()=>{draft.pop();draw()};
 $('new').onclick=()=>form(null);
 $('po').onclick=()=>{
   if(po&&!confirm('Replace the saved post office location?'))return;
@@ -108,13 +134,13 @@ $('po').onclick=()=>{
   else{placing='po';$('info').textContent='Tap the map for the post office';scrollTo(0,0)}
 };
 $('clear').onclick=()=>{if(confirm('Clear all Mark and Done for today?')){marked={};done={};save();draw()}};
-$('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({houses,po})],{type:'application/json'}));a.download='beat-route.json';a.click()};
+$('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({houses,area,po})],{type:'application/json'}));a.download='beat-route.json';a.click()};
 $('imp').onclick=()=>$('file').click();
 $('file').onchange=async e=>{
   try{
     const d=JSON.parse(await e.target.files[0].text()),list=Array.isArray(d)?d:d.houses;
     if(!list.every(h=>h.no>0))throw 0;
-    if(!houses.length||confirm('Replace the houses on this phone?')){houses=list;po=d.po||po;marked={};done={};save();draw()}
+    if(!houses.length||confirm('Replace the houses on this phone?')){houses=list;po=d.po||po;area=d.area||area;marked={};done={};save();draw()}
   }catch(x){alert('That file is not a Beat Route backup.')}
   e.target.value='';
 };
